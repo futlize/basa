@@ -1,0 +1,170 @@
+syntax = "proto3";
+
+package databasa;
+
+option go_package = "github.com/futlize/basa/pb";
+
+// Metric defines the distance/similarity function used by a collection.
+enum Metric {
+  // Cosine similarity over normalized vectors.
+  COSINE = 0;
+  // Squared Euclidean distance.
+  L2 = 1;
+  // Raw dot product.
+  DOT_PRODUCT = 2;
+}
+
+// ----- Collections -----
+
+// CreateCollectionRequest creates a new vector collection.
+message CreateCollectionRequest {
+  // Unique collection name.
+  string name = 1;
+  // Vector dimension for all items in this collection.
+  uint32 dimension = 2;
+  // Metric used for inserts/searches in this collection.
+  Metric metric = 3;
+}
+
+message CreateCollectionResponse {}
+
+// DeleteCollectionRequest permanently removes a collection.
+message DeleteCollectionRequest {
+  string name = 1;
+}
+
+message DeleteCollectionResponse {}
+
+// CollectionInfo is returned by ListCollections.
+message CollectionInfo {
+  string name = 1;
+  uint32 dimension = 2;
+  Metric metric = 3;
+  // Number of active vectors.
+  uint64 count = 4;
+  // True when an ANN index exists for this collection.
+  bool has_index = 5;
+}
+
+message ListCollectionsRequest {}
+
+message ListCollectionsResponse {
+  repeated CollectionInfo collections = 1;
+}
+
+// ----- Indexes -----
+
+// CreateIndexRequest builds an HNSW index for a collection.
+message CreateIndexRequest {
+  string collection = 1;
+  // Maximum outgoing connections per node. Server default is used when zero.
+  uint32 m = 2;
+  // Build-time beam width. Server default is used when zero.
+  uint32 ef_construction = 3;
+}
+
+message CreateIndexResponse {}
+
+// DropIndexRequest removes the index from a collection.
+message DropIndexRequest {
+  string collection = 1;
+}
+
+message DropIndexResponse {}
+
+// ----- Data operations -----
+
+// InsertRequest inserts or overwrites a single vector by key.
+message InsertRequest {
+  string collection = 1;
+  string key = 2;
+  repeated float embedding = 3;
+}
+
+message InsertResponse {}
+
+// GetRequest fetches a vector by key.
+message GetRequest {
+  string collection = 1;
+  string key = 2;
+}
+
+message GetResponse {
+  string key = 1;
+  repeated float embedding = 2;
+}
+
+// DeleteRequest removes a vector by key.
+message DeleteRequest {
+  string collection = 1;
+  string key = 2;
+}
+
+message DeleteResponse {}
+
+// ----- Search -----
+
+// SearchRequest performs nearest-neighbor search.
+message SearchRequest {
+  string collection = 1;
+  repeated float embedding = 2;
+  // Number of neighbors to return.
+  uint32 top_k = 3;
+  // Search beam width. Server default is used when zero.
+  uint32 ef_search = 4;
+  // Include matching vectors in SearchResult.embedding.
+  bool include_embedding = 5;
+}
+
+// SearchResult is one ranked search hit.
+message SearchResult {
+  string key = 1;
+  // Distance score. Lower is better for this API.
+  float score = 2;
+  // Present when requested via include_embedding.
+  repeated float embedding = 3;
+}
+
+message SearchResponse {
+  repeated SearchResult results = 1;
+}
+
+// ----- Batch write -----
+
+// BatchInsertItem is one item in a batch insert request.
+message BatchInsertItem {
+  string key = 1;
+  repeated float embedding = 2;
+}
+
+// BatchInsertRequest inserts multiple vectors in one RPC call.
+message BatchInsertRequest {
+  string collection = 1;
+  repeated BatchInsertItem items = 2;
+}
+
+message BatchInsertResponse {
+  // Number of successfully inserted/overwritten items.
+  uint64 inserted = 1;
+}
+
+// Databasa exposes collection, index, vector and search operations.
+service Databasa {
+  // Collections
+  rpc CreateCollection(CreateCollectionRequest) returns (CreateCollectionResponse);
+  rpc DeleteCollection(DeleteCollectionRequest) returns (DeleteCollectionResponse);
+  rpc ListCollections(ListCollectionsRequest) returns (ListCollectionsResponse);
+
+  // Indexes
+  rpc CreateIndex(CreateIndexRequest) returns (CreateIndexResponse);
+  rpc DropIndex(DropIndexRequest) returns (DropIndexResponse);
+
+  // Data operations
+  rpc Insert(InsertRequest) returns (InsertResponse);
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+  rpc BatchInsert(BatchInsertRequest) returns (BatchInsertResponse);
+
+  // Similarity search
+  rpc Search(SearchRequest) returns (SearchResponse);
+}
