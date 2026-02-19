@@ -4,6 +4,9 @@ package databasa;
 
 option go_package = "github.com/futlize/basa/pb";
 
+import "google/protobuf/empty.proto";
+import "google/protobuf/wrappers.proto";
+
 // Metric defines the distance/similarity function used by a collection.
 enum Metric {
   // Cosine similarity over normalized vectors.
@@ -150,6 +153,10 @@ message BatchInsertResponse {
 
 // Databasa exposes collection, index, vector and search operations.
 service Databasa {
+  // Connection login/auth handshake.
+  // Send API key once (StringValue.value), then reuse the same authenticated gRPC channel.
+  rpc Login(google.protobuf.StringValue) returns (google.protobuf.Empty);
+
   // Collections
   rpc CreateCollection(CreateCollectionRequest) returns (CreateCollectionResponse);
   rpc DeleteCollection(DeleteCollectionRequest) returns (DeleteCollectionResponse);

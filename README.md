@@ -25,8 +25,15 @@ Observacao: o binario `protoc` tambem precisa estar instalado no sistema.
 
 A lib suporta todos os metodos do `databasa`:
 
-- alto nivel: `CreateCollection`, `DeleteCollection`, `ListCollections`, `CreateIndex`, `DropIndex`, `Insert`, `BatchInsert`, `Get`, `Delete`, `Search`
-- RPC completo (request/response do proto): `CreateCollectionRPC`, `DeleteCollectionRPC`, `ListCollectionsRPC`, `CreateIndexRPC`, `DropIndexRPC`, `InsertRPC`, `BatchInsertRPC`, `GetRPC`, `DeleteRPC`, `SearchRPC`
+- alto nivel: `Login`, `CreateCollection`, `DeleteCollection`, `ListCollections`, `CreateIndex`, `DropIndex`, `Insert`, `BatchInsert`, `Get`, `Delete`, `Search`
+- RPC completo (request/response do proto): `LoginRPC`, `CreateCollectionRPC`, `DeleteCollectionRPC`, `ListCollectionsRPC`, `CreateIndexRPC`, `DropIndexRPC`, `InsertRPC`, `BatchInsertRPC`, `GetRPC`, `DeleteRPC`, `SearchRPC`
+
+## Autenticacao
+
+O `databasa` usa sessao por conexao gRPC. No `basa` voce pode:
+
+- informar `APIKey` em `basa.Config` para fazer `Login` automaticamente no `Connect`
+- ou chamar `client.Login(...)` manualmente apos conectar
 
 ## Exemplo completo
 
@@ -48,6 +55,7 @@ func main() {
 	client, err := basa.Connect(ctx, basa.Config{
 		Address:     "localhost:50051",
 		CallTimeout: 5 * time.Second,
+		APIKey:      "dbs1.<key_id>.<secret>",
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -137,6 +145,7 @@ func main() {
 ## Recursos
 
 - conexao gRPC com ou sem TLS
+- login por conexao (manual ou automatico via `Config.APIKey`)
 - timeout padrao para dial e chamadas
 - metodos de alto nivel para fluxo comum
 - metodos RPC completos para request/response do proto

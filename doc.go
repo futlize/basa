@@ -7,9 +7,11 @@
 // API layers:
 // - RPC methods (`*RPC`) expose full protobuf request/response control.
 // - Convenience methods build common requests for collection, index and vector workflows.
+// - Authentication uses Databasa.Login on a long-lived gRPC channel.
 //
 // Context behavior:
 // - Connect performs a blocking dial.
 // - When Connect receives a context without deadline, Config.DialTimeout is applied.
+// - When Config.APIKey is set, Connect performs Login on the established channel.
 // - RPC methods apply Config.CallTimeout only when the call context has no deadline.
 package basa

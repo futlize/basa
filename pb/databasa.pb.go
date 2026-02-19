@@ -1289,7 +1289,7 @@ const file_databasa_proto_rawDesc = "" +
 	"\x03Get\x12\x14.databasa.GetRequest\x1a\x15.databasa.GetResponse\x12;\n" +
 	"\x06Delete\x12\x17.databasa.DeleteRequest\x1a\x18.databasa.DeleteResponse\x12J\n" +
 	"\vBatchInsert\x12\x1c.databasa.BatchInsertRequest\x1a\x1d.databasa.BatchInsertResponse\x12;\n" +
-	"\x06Search\x12\x17.databasa.SearchRequest\x1a\x18.databasa.SearchResponseB$Z\"github.com/futlize/databasa/pkg/pbb\x06proto3"
+	"\x06Search\x12\x17.databasa.SearchRequest\x1a\x18.databasa.SearchResponseB$Z\"github.com/futlize/basa/pbb\x06proto3"
 
 var (
 	file_databasa_proto_rawDescOnce sync.Once

@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	pb "github.com/futlize/basa/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	emptypb "google.golang.org/protobuf/types/known/emptypb"
+	wrapperspb "google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const (
@@ -22,6 +26,8 @@ const (
 var (
 	// ErrNilClient reports method calls on an uninitialized client.
 	ErrNilClient = errors.New("basa: client is nil")
+	// ErrEmptyAPIKey reports login attempts with an empty API key.
+	ErrEmptyAPIKey = errors.New("basa: api key is empty")
 )
 
 // Metric aliases pb.Metric so callers can use this package without importing pb.
@@ -54,6 +60,10 @@ type Config struct {
 	// CallTimeout is applied to each RPC when its context has no deadline.
 	// Zero disables automatic per-call deadlines.
 	CallTimeout time.Duration
+
+	// APIKey performs a Login handshake automatically during Connect when non-empty.
+	// Leave empty to manage Login manually.
+	APIKey string
 
 	// DialOptions are appended after transport credentials and WithBlock.
 	DialOptions []grpc.DialOption
@@ -93,6 +103,7 @@ type Client struct {
 // - If cfg.Address is empty, DefaultAddress is used.
 // - If ctx has no deadline, cfg.DialTimeout (or default) is applied.
 // - The dial is blocking (grpc.WithBlock), so errors are returned during Connect.
+// - If cfg.APIKey is non-empty, Login is executed on the connected channel.
 func Connect(ctx context.Context, cfg Config) (*Client, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -135,12 +146,21 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 
 	callOpts := append([]grpc.CallOption(nil), cfg.CallOptions...)
 
-	return &Client{
+	client := &Client{
 		conn:        conn,
 		rpc:         pb.NewDatabasaClient(conn),
 		callTimeout: cfg.CallTimeout,
 		callOptions: callOpts,
-	}, nil
+	}
+
+	if apiKey := strings.TrimSpace(cfg.APIKey); apiKey != "" {
+		if err := client.Login(ctx, apiKey); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("basa: connect login failed: %w", err)
+		}
+	}
+
+	return client, nil
 }
 
 // Close releases the underlying gRPC connection.
@@ -167,6 +187,21 @@ func (c *Client) Conn() *grpc.ClientConn {
 		return nil
 	}
 	return c.conn
+}
+
+// LoginRPC executes Databasa.Login.
+// Nil req is replaced by an empty request.
+func (c *Client) LoginRPC(ctx context.Context, req *wrapperspb.StringValue, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	callCtx, cancel, err := c.prepareContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+
+	if req == nil {
+		req = &wrapperspb.StringValue{}
+	}
+	return c.rpc.Login(callCtx, req, c.mergeCallOptions(opts)...)
 }
 
 // CreateCollectionRPC executes Databasa.CreateCollection with protobuf-level control.
@@ -317,6 +352,16 @@ func (c *Client) SearchRPC(ctx context.Context, req *pb.SearchRequest, opts ...g
 		req = &pb.SearchRequest{}
 	}
 	return c.rpc.Search(callCtx, req, c.mergeCallOptions(opts)...)
+}
+
+// Login performs the Databasa login/auth handshake on the current gRPC channel.
+func (c *Client) Login(ctx context.Context, apiKey string, opts ...grpc.CallOption) error {
+	token := strings.TrimSpace(apiKey)
+	if token == "" {
+		return ErrEmptyAPIKey
+	}
+	_, err := c.LoginRPC(ctx, &wrapperspb.StringValue{Value: token}, opts...)
+	return err
 }
 
 // CreateCollection is a convenience wrapper around CreateCollectionRPC.
