@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
 	wrapperspb "google.golang.org/protobuf/types/known/wrapperspb"
 )
@@ -21,6 +23,10 @@ const (
 	DefaultAddress = "localhost:50051"
 
 	defaultDialTimeout = 5 * time.Second
+
+	// Metadata keys supported by Databasa server.
+	insertCreatedAtUnixMilliHeader = "x-databasa-created-at-unix-ms"
+	searchMinSimilarityHeader      = "x-min-similarity"
 )
 
 var (
@@ -86,6 +92,16 @@ type SearchOptions struct {
 	EfSearch uint32
 	// IncludeEmbedding requests result vectors in the response payload.
 	IncludeEmbedding bool
+	// MinSimilarity applies a minimum similarity filter using Databasa metadata.
+	// This is supported by COSINE and DOT_PRODUCT collections.
+	MinSimilarity *float32
+}
+
+// WriteOptions controls optional metadata for write operations.
+type WriteOptions struct {
+	// CreatedAtUnixMilli overrides created_at timestamp in Unix milliseconds.
+	// Nil keeps server timestamp behavior.
+	CreatedAtUnixMilli *int64
 }
 
 // Client wraps a Databasa gRPC connection and default call options.
@@ -419,6 +435,17 @@ func (c *Client) Insert(ctx context.Context, collection, key string, embedding [
 	return err
 }
 
+// InsertWithOptions inserts or overwrites a single vector with optional write metadata.
+func (c *Client) InsertWithOptions(ctx context.Context, collection, key string, embedding []float32, writeOpts WriteOptions, opts ...grpc.CallOption) error {
+	rpcCtx := withWriteMetadata(ctx, writeOpts)
+	_, err := c.InsertRPC(rpcCtx, &pb.InsertRequest{
+		Collection: collection,
+		Key:        key,
+		Embedding:  embedding,
+	}, opts...)
+	return err
+}
+
 // BatchInsert upserts multiple vectors in a single RPC call.
 func (c *Client) BatchInsert(ctx context.Context, collection string, items []BatchItem, opts ...grpc.CallOption) (uint64, error) {
 	pbItems := make([]*pb.BatchInsertItem, 0, len(items))
@@ -430,6 +457,27 @@ func (c *Client) BatchInsert(ctx context.Context, collection string, items []Bat
 	}
 
 	resp, err := c.BatchInsertRPC(ctx, &pb.BatchInsertRequest{
+		Collection: collection,
+		Items:      pbItems,
+	}, opts...)
+	if err != nil {
+		return 0, err
+	}
+	return resp.Inserted, nil
+}
+
+// BatchInsertWithOptions upserts multiple vectors with optional write metadata.
+func (c *Client) BatchInsertWithOptions(ctx context.Context, collection string, items []BatchItem, writeOpts WriteOptions, opts ...grpc.CallOption) (uint64, error) {
+	pbItems := make([]*pb.BatchInsertItem, 0, len(items))
+	for _, item := range items {
+		pbItems = append(pbItems, &pb.BatchInsertItem{
+			Key:       item.Key,
+			Embedding: item.Embedding,
+		})
+	}
+
+	rpcCtx := withWriteMetadata(ctx, writeOpts)
+	resp, err := c.BatchInsertRPC(rpcCtx, &pb.BatchInsertRequest{
 		Collection: collection,
 		Items:      pbItems,
 	}, opts...)
@@ -458,7 +506,8 @@ func (c *Client) Delete(ctx context.Context, collection, key string, opts ...grp
 
 // Search performs similarity search and returns ordered results from the server.
 func (c *Client) Search(ctx context.Context, collection string, embedding []float32, topK uint32, searchOpts SearchOptions, opts ...grpc.CallOption) ([]*pb.SearchResult, error) {
-	resp, err := c.SearchRPC(ctx, &pb.SearchRequest{
+	rpcCtx := withSearchMetadata(ctx, searchOpts)
+	resp, err := c.SearchRPC(rpcCtx, &pb.SearchRequest{
 		Collection:       collection,
 		Embedding:        embedding,
 		TopK:             topK,
@@ -501,4 +550,33 @@ func (c *Client) mergeCallOptions(callOpts []grpc.CallOption) []grpc.CallOption 
 	opts = append(opts, c.callOptions...)
 	opts = append(opts, callOpts...)
 	return opts
+}
+
+func withWriteMetadata(ctx context.Context, writeOpts WriteOptions) context.Context {
+	if writeOpts.CreatedAtUnixMilli == nil {
+		return ctx
+	}
+	return metadata.AppendToOutgoingContext(
+		contextOrBackground(ctx),
+		insertCreatedAtUnixMilliHeader,
+		strconv.FormatInt(*writeOpts.CreatedAtUnixMilli, 10),
+	)
+}
+
+func withSearchMetadata(ctx context.Context, searchOpts SearchOptions) context.Context {
+	if searchOpts.MinSimilarity == nil {
+		return ctx
+	}
+	return metadata.AppendToOutgoingContext(
+		contextOrBackground(ctx),
+		searchMinSimilarityHeader,
+		strconv.FormatFloat(float64(*searchOpts.MinSimilarity), 'g', -1, 32),
+	)
+}
+
+func contextOrBackground(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }

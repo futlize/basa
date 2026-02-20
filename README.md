@@ -1,153 +1,369 @@
 # basa
 
-Biblioteca Go para conectar e consumir o servidor `databasa` via gRPC.
-Ela e independente do repositorio do servidor (`databasa`) e pode conectar em qualquer instancia rodando em VPS/local.
+Cliente Go oficial para o `databasa` via gRPC.
 
-## Instalacao
+A lib oferece duas camadas:
+- `*RPC`: acesso direto aos métodos protobuf (controle total da request/response).
+- conveniência: métodos mais simples para uso comum (`CreateCollection`, `Insert`, `Search`, etc).
+
+## Compatibilidade
+
+- Serviço gRPC: `databasa.Databasa`
+- Porta padrão do servidor: `localhost:50051`
+- Métricas suportadas: `COSINE`, `L2`, `DOT_PRODUCT`
+- Auth padrão do servidor: login por API key (`Login`) por conexão/canal
+
+## Instalação
 
 ```bash
 go get github.com/futlize/basa
 ```
 
-## Geracao do protobuf
+## Conexão
 
-Para atualizar `pb/databasa.pb.go` e `pb/databasa_grpc.pb.go` a partir de `proto/databasa.proto`:
+### 1) Conectar sem TLS (dev/local)
 
-```bash
-go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-go generate ./...
+```go
+ctx := context.Background()
+
+client, err := basa.Connect(ctx, basa.Config{
+    Address:     "localhost:50051",
+    UseTLS:      false,
+    APIKey:      os.Getenv("DATABASA_API_KEY"), // opcional; se setado, faz Login no Connect
+    CallTimeout: 10 * time.Second,
+})
+if err != nil {
+    log.Fatal(err)
+}
+defer client.Close()
 ```
 
-Observacao: o binario `protoc` tambem precisa estar instalado no sistema.
+### 2) Conectar com TLS
 
-## Metodos suportados
+```go
+caPEM, err := os.ReadFile("certs/server.crt")
+if err != nil {
+    log.Fatal(err)
+}
 
-A lib suporta todos os metodos do `databasa`:
+roots := x509.NewCertPool()
+if !roots.AppendCertsFromPEM(caPEM) {
+    log.Fatal("falha ao carregar CA")
+}
 
-- alto nivel: `Login`, `CreateCollection`, `DeleteCollection`, `ListCollections`, `CreateIndex`, `DropIndex`, `Insert`, `BatchInsert`, `Get`, `Delete`, `Search`
-- RPC completo (request/response do proto): `LoginRPC`, `CreateCollectionRPC`, `DeleteCollectionRPC`, `ListCollectionsRPC`, `CreateIndexRPC`, `DropIndexRPC`, `InsertRPC`, `BatchInsertRPC`, `GetRPC`, `DeleteRPC`, `SearchRPC`
+client, err := basa.Connect(context.Background(), basa.Config{
+    Address: "db.example.com:50051",
+    UseTLS:  true,
+    TLSConfig: &tls.Config{
+        RootCAs: roots,
+    },
+    APIKey: os.Getenv("DATABASA_API_KEY"),
+})
+if err != nil {
+    log.Fatal(err)
+}
+defer client.Close()
+```
 
-## Autenticacao
+## Como autenticação funciona
 
-O `databasa` usa sessao por conexao gRPC. No `basa` voce pode:
+- `Connect(..., Config{APIKey: "..."})`: conecta e já executa `Login`.
+- Se `APIKey` estiver vazio, você chama `client.Login(...)` manualmente.
+- A sessão de auth é por conexão gRPC. Se abrir novo canal/reconectar, precisa de novo `Login`.
 
-- informar `APIKey` em `basa.Config` para fazer `Login` automaticamente no `Connect`
-- ou chamar `client.Login(...)` manualmente apos conectar
+## Config (`basa.Config`)
 
-## Exemplo completo
+- `Address string`: endpoint `host:port`. Vazio usa `basa.DefaultAddress`.
+- `UseTLS bool`: habilita TLS (`true`) ou inseguro (`false`).
+- `TLSConfig *tls.Config`: config TLS customizada quando `UseTLS=true`.
+- `DialTimeout time.Duration`: timeout de conexão quando o contexto não tem deadline.
+- `CallTimeout time.Duration`: timeout padrão por RPC quando o contexto não tem deadline.
+- `APIKey string`: se preenchido, `Connect` chama `Login` automaticamente.
+- `DialOptions []grpc.DialOption`: opções extras do dial.
+- `CallOptions []grpc.CallOption`: opções extras aplicadas em todas as RPCs.
+
+## Tipos auxiliares
+
+- `basa.Metric`: alias de `pb.Metric`.
+- Constantes:
+  - `basa.MetricCosine`
+  - `basa.MetricL2`
+  - `basa.MetricDotProduct`
+- `basa.BatchItem`:
+  - `Key string`
+  - `Embedding []float32`
+- `basa.WriteOptions`:
+  - `CreatedAtUnixMilli *int64`: envia metadata `x-databasa-created-at-unix-ms` em `Insert`/`BatchInsert`.
+- `basa.SearchOptions`:
+  - `EfSearch uint32`
+  - `IncludeEmbedding bool`
+  - `MinSimilarity *float32`: envia metadata `x-min-similarity` no `Search`.
+
+## Referência completa de métodos
+
+### Conexão e utilitários
+
+### `Connect(ctx, cfg) (*Client, error)`
+
+- O que faz: abre conexão gRPC bloqueante (`WithBlock`) e cria `Client`.
+- Como funciona:
+  - usa `DefaultAddress` se `cfg.Address` vier vazio.
+  - aplica timeout de dial se o `ctx` não tiver deadline.
+  - se `cfg.APIKey` estiver preenchida, chama `Login` no fim da conexão.
+- Retorna:
+  - `*Client` pronto para uso.
+  - `error` em falha de dial/login.
+
+### `(*Client).Close() error`
+
+- O que faz: fecha a conexão gRPC.
+- Retorna: erro de fechamento (ou `nil`).
+
+### `(*Client).Raw() pb.DatabasaClient`
+
+- O que faz: expõe client protobuf bruto.
+- Retorna: `pb.DatabasaClient` (ou `nil` se client for `nil`).
+
+### `(*Client).Conn() *grpc.ClientConn`
+
+- O que faz: expõe a conexão gRPC subjacente.
+- Retorna: `*grpc.ClientConn` (ou `nil` se client for `nil`).
+
+### Métodos RPC diretos (`*RPC`)
+
+Observações gerais:
+- Todos aceitam `opts ...grpc.CallOption`.
+- Todos aplicam `CallTimeout` (se configurado) quando `ctx` não tem deadline.
+- Quando `req` é `nil`, a lib cria request vazia para evitar panic.
+
+### `LoginRPC(ctx, req) (*emptypb.Empty, error)`
+
+- Executa `Databasa.Login`.
+- `req.Value` deve conter a API key (`dbs1.<id>.<secret>`).
+- Retorna `*emptypb.Empty` + `error`.
+
+### `CreateCollectionRPC(ctx, req) (*pb.CreateCollectionResponse, error)`
+
+- Cria coleção vetorial.
+- Request: `Name`, `Dimension`, `Metric`.
+- Retorna response vazia (`CreateCollectionResponse`) + `error`.
+
+### `DeleteCollectionRPC(ctx, req) (*pb.DeleteCollectionResponse, error)`
+
+- Remove coleção.
+- Request: `Name`.
+- Retorna response vazia + `error`.
+
+### `ListCollectionsRPC(ctx, req) (*pb.ListCollectionsResponse, error)`
+
+- Lista metadados de todas as coleções.
+- Retorna `Collections []*pb.CollectionInfo` + `error`.
+
+### `CreateIndexRPC(ctx, req) (*pb.CreateIndexResponse, error)`
+
+- Cria índice HNSW da coleção.
+- Request: `Collection`, `M`, `EfConstruction`.
+- Retorna response vazia + `error`.
+
+### `DropIndexRPC(ctx, req) (*pb.DropIndexResponse, error)`
+
+- Remove índice da coleção.
+- Request: `Collection`.
+- Retorna response vazia + `error`.
+
+### `InsertRPC(ctx, req) (*pb.InsertResponse, error)`
+
+- Upsert de 1 vetor por `Key`.
+- Request: `Collection`, `Key`, `Embedding`.
+- Retorna response vazia + `error`.
+
+### `GetRPC(ctx, req) (*pb.GetResponse, error)`
+
+- Busca vetor por `Key`.
+- Request: `Collection`, `Key`.
+- Retorno:
+  - `Key string`
+  - `Embedding []float32`
+  - `CreatedAtUnixMs int64`
+
+### `DeleteRPC(ctx, req) (*pb.DeleteResponse, error)`
+
+- Remove vetor por `Key`.
+- Request: `Collection`, `Key`.
+- Retorna response vazia + `error`.
+
+### `BatchInsertRPC(ctx, req) (*pb.BatchInsertResponse, error)`
+
+- Upsert em lote.
+- Request: `Collection`, `Items`.
+- Retorno:
+  - `Inserted uint64`: quantidade inserida/atualizada com sucesso.
+
+### `SearchRPC(ctx, req) (*pb.SearchResponse, error)`
+
+- Busca vetorial (`top_k`).
+- Request: `Collection`, `Embedding`, `TopK`, `EfSearch`, `IncludeEmbedding`.
+- Retorno:
+  - `Results []*pb.SearchResult`
+  - Cada `SearchResult` contém `Key`, `Score` e opcional `Embedding`.
+
+### Métodos de conveniência
+
+### `Login(ctx, apiKey) error`
+
+- Atalho para `LoginRPC`.
+- Valida `apiKey` não vazia.
+- Retorna apenas `error`.
+
+### `CreateCollection(ctx, name, dimension, metric) error`
+
+- Atalho para `CreateCollectionRPC`.
+- Retorna apenas `error`.
+
+### `DeleteCollection(ctx, name) error`
+
+- Atalho para `DeleteCollectionRPC`.
+- Retorna apenas `error`.
+
+### `ListCollections(ctx) ([]*pb.CollectionInfo, error)`
+
+- Atalho para `ListCollectionsRPC`.
+- Retorna lista de coleções + `error`.
+
+### `CreateIndex(ctx, collection, m, efConstruction) error`
+
+- Atalho para `CreateIndexRPC`.
+- Retorna apenas `error`.
+
+### `DropIndex(ctx, collection) error`
+
+- Atalho para `DropIndexRPC`.
+- Retorna apenas `error`.
+
+### `Insert(ctx, collection, key, embedding) error`
+
+- Upsert simples sem metadata adicional.
+- Retorna apenas `error`.
+
+### `InsertWithOptions(ctx, collection, key, embedding, writeOpts) error`
+
+- Igual ao `Insert`, mas com `WriteOptions`.
+- Se `writeOpts.CreatedAtUnixMilli != nil`, envia metadata de timestamp customizado.
+- Retorna apenas `error`.
+
+### `BatchInsert(ctx, collection, items) (uint64, error)`
+
+- Upsert em lote sem metadata adicional.
+- Retorna `inserted` e `error`.
+
+### `BatchInsertWithOptions(ctx, collection, items, writeOpts) (uint64, error)`
+
+- Igual ao `BatchInsert`, mas com `WriteOptions`.
+- Retorna `inserted` e `error`.
+
+### `Get(ctx, collection, key) (*pb.GetResponse, error)`
+
+- Atalho para `GetRPC`.
+- Retorna `GetResponse` completo + `error`.
+
+### `Delete(ctx, collection, key) error`
+
+- Atalho para `DeleteRPC`.
+- Retorna apenas `error`.
+
+### `Search(ctx, collection, embedding, topK, searchOpts) ([]*pb.SearchResult, error)`
+
+- Busca vetorial com opções.
+- `searchOpts.EfSearch`: ajusta beam width de busca.
+- `searchOpts.IncludeEmbedding`: inclui embeddings no retorno.
+- `searchOpts.MinSimilarity`: envia filtro mínimo por metadata (`x-min-similarity`).
+- Retorna lista ordenada de `SearchResult` + `error`.
+
+## Exemplo completo de uso
 
 ```go
 package main
 
 import (
-	"context"
-	"log"
-	"time"
+    "context"
+    "log"
+    "os"
+    "time"
 
-	"github.com/futlize/basa"
-	pb "github.com/futlize/basa/pb"
+    "github.com/futlize/basa"
 )
 
 func main() {
-	ctx := context.Background()
+    apiKey := os.Getenv("DATABASA_API_KEY")
 
-	client, err := basa.Connect(ctx, basa.Config{
-		Address:     "localhost:50051",
-		CallTimeout: 5 * time.Second,
-		APIKey:      "dbs1.<key_id>.<secret>",
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer client.Close()
+    client, err := basa.Connect(context.Background(), basa.Config{
+        Address:     "localhost:50051",
+        UseTLS:      false,
+        APIKey:      apiKey,
+        CallTimeout: 5 * time.Second,
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer client.Close()
 
-	collection := "docs_complete"
+    ctx := context.Background()
 
-	// 1) Collection
-	if err := client.CreateCollection(ctx, collection, 3, basa.MetricCosine); err != nil {
-		log.Fatal(err)
-	}
+    if err := client.CreateCollection(ctx, "docs", 3, basa.MetricCosine); err != nil {
+        log.Fatal(err)
+    }
 
-	collections, err := client.ListCollections(ctx)
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("collections: %d", len(collections))
+    if err := client.Insert(ctx, "docs", "doc:1", []float32{0.1, 0.2, 0.3}); err != nil {
+        log.Fatal(err)
+    }
 
-	// 2) Index
-	if err := client.CreateIndex(ctx, collection, 16, 200); err != nil {
-		log.Fatal(err)
-	}
+    createdAt := time.Now().Add(-time.Minute).UnixMilli()
+    if err := client.InsertWithOptions(
+        ctx,
+        "docs",
+        "doc:2",
+        []float32{0.2, 0.1, 0.3},
+        basa.WriteOptions{CreatedAtUnixMilli: &createdAt},
+    ); err != nil {
+        log.Fatal(err)
+    }
 
-	// 3) Insert e BatchInsert
-	if err := client.Insert(ctx, collection, "doc:1", []float32{0.1, 0.2, 0.3}); err != nil {
-		log.Fatal(err)
-	}
+    got, err := client.Get(ctx, "docs", "doc:1")
+    if err != nil {
+        log.Fatal(err)
+    }
+    log.Printf("key=%s created_at=%d", got.Key, got.CreatedAtUnixMs)
 
-	inserted, err := client.BatchInsert(ctx, collection, []basa.BatchItem{
-		{Key: "doc:2", Embedding: []float32{0.2, 0.3, 0.4}},
-		{Key: "doc:3", Embedding: []float32{0.3, 0.4, 0.5}},
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("batch inserted: %d", inserted)
+    minSim := float32(0.70)
+    results, err := client.Search(ctx, "docs", []float32{0.1, 0.2, 0.3}, 5, basa.SearchOptions{
+        EfSearch:         64,
+        IncludeEmbedding: true,
+        MinSimilarity:    &minSim,
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
 
-	// 4) Get
-	got, err := client.Get(ctx, collection, "doc:1")
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("get key=%s dim=%d", got.Key, len(got.Embedding))
-
-	// 5) Search (alto nivel)
-	results, err := client.Search(
-		ctx,
-		collection,
-		[]float32{0.1, 0.2, 0.31},
-		5,
-		basa.SearchOptions{EfSearch: 50, IncludeEmbedding: false},
-	)
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("search results: %d", len(results))
-
-	// 6) Search RPC completo (request/response proto)
-	searchResp, err := client.SearchRPC(ctx, &pb.SearchRequest{
-		Collection:       collection,
-		Embedding:        []float32{0.1, 0.2, 0.31},
-		TopK:             3,
-		EfSearch:         50,
-		IncludeEmbedding: true,
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("search rpc results: %d", len(searchResp.Results))
-
-	// 7) Delete de item
-	if err := client.Delete(ctx, collection, "doc:1"); err != nil {
-		log.Fatal(err)
-	}
-
-	// 8) DropIndex + DeleteCollection (cleanup)
-	if err := client.DropIndex(ctx, collection); err != nil {
-		log.Fatal(err)
-	}
-	if err := client.DeleteCollection(ctx, collection); err != nil {
-		log.Fatal(err)
-	}
+    for _, r := range results {
+        log.Printf("hit key=%s score=%f", r.Key, r.Score)
+    }
 }
 ```
 
-## Recursos
+## Códigos de erro gRPC comuns
 
-- conexao gRPC com ou sem TLS
-- login por conexao (manual ou automatico via `Config.APIKey`)
-- timeout padrao para dial e chamadas
-- metodos de alto nivel para fluxo comum
-- metodos RPC completos para request/response do proto
-- acesso ao cliente gRPC bruto via `Raw()`
-- contrato proto versionado localmente em `proto/databasa.proto`
+- `UNAUTHENTICATED`: canal sem `Login` válido.
+- `PERMISSION_DENIED`: usuário sem role necessária.
+- `INVALID_ARGUMENT`: request inválida (dimensão, top_k, batch, etc).
+- `NOT_FOUND`: coleção/chave não encontrada.
+- `ALREADY_EXISTS`: coleção/índice já existe.
+- `RESOURCE_EXHAUSTED`: limite de guardrail/capacidade atingido.
+- `DEADLINE_EXCEEDED`: timeout de contexto/RPC.
+
+## Dicas de produção
+
+- Use uma conexão longa e reutilize o mesmo `Client`.
+- Configure `CallTimeout` e deadlines explícitos em operações críticas.
+- Em TLS, prefira CA válida em `RootCAs`; evite `InsecureSkipVerify`.
+- Para máxima flexibilidade, use `*RPC` com requests protobuf completas.
+

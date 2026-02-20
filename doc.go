@@ -5,9 +5,11 @@
 // Databasa gRPC endpoint.
 //
 // API layers:
-// - RPC methods (`*RPC`) expose full protobuf request/response control.
-// - Convenience methods build common requests for collection, index and vector workflows.
-// - Authentication uses Databasa.Login on a long-lived gRPC channel.
+//   - RPC methods (`*RPC`) expose full protobuf request/response control.
+//   - Convenience methods build common requests for collection, index and vector workflows.
+//   - Optional metadata helpers expose Databasa extensions such as custom created_at writes
+//     and minimum-similarity search filtering.
+//   - Authentication uses Databasa.Login on a long-lived gRPC channel.
 //
 // Context behavior:
 // - Connect performs a blocking dial.
