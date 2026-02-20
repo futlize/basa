@@ -47,6 +47,12 @@ message CollectionInfo {
   uint64 count = 4;
   // True when an ANN index exists for this collection.
   bool has_index = 5;
+  // Storage compression profile configured for the collection.
+  string compression = 6;
+  // Approximate total on-disk bytes used by collection data.
+  uint64 size_bytes_estimated = 7;
+  // Number of shards configured for the collection.
+  uint32 shard_count = 8;
 }
 
 message ListCollectionsRequest {}
@@ -95,6 +101,8 @@ message GetRequest {
 message GetResponse {
   string key = 1;
   repeated float embedding = 2;
+  // Vector creation timestamp in Unix milliseconds.
+  int64 created_at_unix_ms = 3;
 }
 
 // DeleteRequest removes a vector by key.
